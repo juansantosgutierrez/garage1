@@ -6,6 +6,7 @@ from google.oauth2.service_account import Credentials
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import unicodedata
+import re
 
 # --- CONFIGURACION DE PAGINA ---
 st.set_page_config(page_title="Panel de Control - Garage", layout="wide")
@@ -40,9 +41,12 @@ def normalizar_texto(texto):
 def limpiar_monto(valor):
     if pd.isna(valor) or str(valor).strip() == "":
         return 0
-    texto = str(valor).replace("$", "").replace(".", "").replace(",", "").strip()
+    texto = str(valor).strip()
+    # Quitar decimales exactos .00 o ,00 al final si existen
+    texto = re.sub(r'[.,]00$', '', texto)
+    solo_num = re.sub(r'[^\d-]', '', texto)
     try:
-        return int(float(texto))
+        return int(solo_num) if solo_num and solo_num != "-" else 0
     except:
         return 0
 
@@ -148,7 +152,7 @@ df_cam["FECHA_MOV"] = df_cam["FECHA_MOV_DT"].dt.date
 
 movimientos_dia = df_cam[df_cam["FECHA_MOV"] == fecha_sel].copy()
 pagados_dia = movimientos_dia[movimientos_dia["ESTADO_NORM"] == "PAGADO"].copy()
-volveran_dia = movimientos_dia[movimientos_dia["ESTADO_NORM"].str.contains("VOLVER", na=False)].copy()
+volveran_dia = movimientos_dia[movimientos_dia["ESTADO_NORM"].str.contains("VOLVERA", na=False)].copy()
 
 entraron_dia = df_cam[df_cam["FECHA HORA ENTRADA_DT"].dt.date == fecha_sel].copy()
 salieron_dia = df_cam[df_cam["FECHA HORA SALIDA_DT"].dt.date == fecha_sel].copy()
@@ -158,7 +162,7 @@ quedaron_dia = entraron_dia[
 
 gastos_dia = df_gas[df_gas["FECHA_DT"] == fecha_sel].copy()
 
-# Totales (ignorando VOLVERAN en ingresos y neto)
+# Totales (ignorando VOLVERA en ingresos y neto)
 ingreso_total_dia = pagados_dia["MONTO_NUM"].sum()
 gasto_total_dia = gastos_dia["MONTO_NUM"].sum() if not gastos_dia.empty else 0
 neto_dia = ingreso_total_dia - gasto_total_dia
@@ -185,6 +189,7 @@ if caja_cerrada:
         ingreso_post_cierre = pagados_dia[(dt_pagos > dt_cierre) & (dt_pagos <= dt_medianoche)]["MONTO_NUM"].sum()
 
 cols_vista = [c for c in ["ID", "PATENTE", "NOMBRE", "TELEFONO", "FECHA HORA ENTRADA", "FECHA HORA SALIDA", "ESTADO", "TOTAL COBRADO"] if c in df_cam.columns]
+cols_completas_cam = [c for c in df_cam.columns if c not in ["FECHA HORA ENTRADA_DT", "FECHA HORA SALIDA_DT", "MONTO_NUM", "ESTADO_NORM", "FECHA_MOV_DT", "FECHA_MOV", "FILA_SHEET"]]
 
 # ==============================================================================
 # PESTAÑAS PRINCIPALES
@@ -206,8 +211,8 @@ with t_resumen:
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Ingreso total del dia (Pagado)", formato_pesos(ingreso_total_dia))
     k2.metric("Gastos del dia", formato_pesos(gasto_total_dia))
-    k3.metric("Total neto (sin Volveran)", formato_pesos(neto_dia))
-    k4.metric("Volveran (Aparte)", formato_pesos(monto_volveran))
+    k3.metric("Total neto (sin Volvera)", formato_pesos(neto_dia))
+    k4.metric("Volvera (Aparte)", formato_pesos(monto_volveran))
 
     st.write("")
 
@@ -220,7 +225,7 @@ with t_resumen:
         f1.metric("Entraron", len(entraron_dia))
         f2.metric("Salieron", len(salieron_dia))
         f3.metric("Se quedaron", len(quedaron_dia))
-        f4.metric("Volveran", cant_volveran)
+        f4.metric("Volvera", cant_volveran)
 
     with col_cierre:
         st.markdown("**Control de cierre de caja (Hora Santiago)**")
@@ -291,12 +296,12 @@ with t_mov:
 
     with col_vol:
         df_v_ver = volveran_dia.sort_values(by="FECHA_MOV_DT", ascending=False)
-        st.subheader(f"Volveran ({len(df_v_ver)})")
+        st.subheader(f"Volvera ({len(df_v_ver)})")
         if not df_v_ver.empty:
             cols_vol = [c for c in ["PATENTE", "NOMBRE", "TELEFONO", "FECHA HORA SALIDA", "TOTAL COBRADO"] if c in df_v_ver.columns]
             st.dataframe(df_v_ver[cols_vol], use_container_width=True, hide_index=True)
         else:
-            st.caption("Sin camiones marcados como Volveran en esta fecha.")
+            st.caption("Sin camiones marcados como Volvera en esta fecha.")
 
     st.divider()
     sub_ent, sub_sal, sub_que = st.tabs([
@@ -323,10 +328,15 @@ with t_mov:
         else:
             st.caption("Todos los camiones que entraron hoy ya registran salida.")
 
-# 3. GASTOS (SOLO DEL DIA + EDITAR / ELIMINAR)
+# 3. GASTOS (SOLO DEL DIA, SIN COLUMNA DE FOTO + EDITAR / ELIMINAR)
 with t_gastos:
     st.subheader(f"Gastos del dia - {fecha_sel.strftime('%d/%m/%Y')}")
-    cols_g_ver = [c for c in gastos_dia.columns if c not in ["MONTO_NUM", "FECHA_DT", "FILA_SHEET"]]
+    cols_g_ver = [
+        c for c in gastos_dia.columns
+        if c not in ["MONTO_NUM", "FECHA_DT", "FILA_SHEET"]
+        and "FOTO" not in c.upper()
+        and "VISTA" not in c.upper()
+    ]
 
     if not gastos_dia.empty:
         st.dataframe(gastos_dia.iloc[::-1][cols_g_ver], use_container_width=True, hide_index=True)
@@ -405,7 +415,7 @@ with t_editar:
         fila_num = opciones[sel_label]
         reg = df_cam[df_cam["FILA_SHEET"] == fila_num].iloc[0]
 
-        estados_base = ["PAGADO", "ADENTRO", "VOLVERAN"]
+        estados_base = ["PAGADO", "ADENTRO", "VOLVERA"]
         estado_actual_reg = str(reg["ESTADO"]).strip().upper()
         if estado_actual_reg and estado_actual_reg not in estados_base:
             estados_base.append(estado_actual_reg)
@@ -453,23 +463,50 @@ with t_editar:
 
 # 5. TRAMOS DE DEUDA (UNIVERSAL - TODO EL GOOGLE SHEETS)
 with t_deudas:
-    st.subheader("Cuentas pendientes por tramo (Historial completo)")
-    solo_no_pagados = st.checkbox("Mostrar solo estados distintos a PAGADO (ADENTRO / VOLVERAN)", value=True)
+    st.subheader("Cuentas por tramo (Historial completo)")
 
-    df_d = df_cam.copy()
-    if solo_no_pagados:
-        df_d = df_d[df_d["ESTADO_NORM"] != "PAGADO"]
+    col_f1, col_f2 = st.columns([2, 1.5])
+    estados_disponibles = sorted([e for e in df_cam["ESTADO_NORM"].unique() if e != ""])
+    default_estados = [e for e in estados_disponibles if "VOLVERA" in e or e == "ADENTRO"]
+    if not default_estados:
+        default_estados = estados_disponibles
 
-    tramo_1 = df_d[(df_d["MONTO_NUM"] >= 10000) & (df_d["MONTO_NUM"] < 50000)]
-    tramo_2 = df_d[(df_d["MONTO_NUM"] >= 50000) & (df_d["MONTO_NUM"] <= 100000)]
-    tramo_3 = df_d[df_d["MONTO_NUM"] > 100000]
+    estados_sel = col_f1.multiselect(
+        "Estados incluidos en el calculo:",
+        options=estados_disponibles,
+        default=default_estados
+    )
+    modo_agrupacion = col_f2.radio(
+        "Ver por:",
+        ["Agrupado por Patente (Acumulado)", "Registro individual"],
+        horizontal=True
+    )
+
+    df_d = df_cam[df_cam["ESTADO_NORM"].isin(estados_sel)].copy()
+
+    if modo_agrupacion == "Agrupado por Patente (Acumulado)" and not df_d.empty:
+        df_eval = df_d.groupby("PATENTE", as_index=False).agg(
+            NOMBRE=("NOMBRE", "last"),
+            TELEFONO=("TELEFONO", "last") if "TELEFONO" in df_d.columns else ("NOMBRE", "last"),
+            REGISTROS=("FILA_SHEET", "count"),
+            ESTADOS=("ESTADO", lambda x: ", ".join(sorted(set(x)))),
+            ULTIMA_ENTRADA=("FECHA HORA ENTRADA", "last"),
+            MONTO_NUM=("MONTO_NUM", "sum")
+        )
+        df_eval["TOTAL DEUDA"] = df_eval["MONTO_NUM"].apply(formato_pesos)
+        cols_d = ["PATENTE", "NOMBRE", "TELEFONO", "REGISTROS", "ESTADOS", "ULTIMA_ENTRADA", "TOTAL DEUDA"]
+    else:
+        df_eval = df_d.copy()
+        cols_d = [c for c in ["PATENTE", "NOMBRE", "TELEFONO", "FECHA HORA ENTRADA", "FECHA HORA SALIDA", "ESTADO", "TOTAL COBRADO"] if c in df_eval.columns]
+
+    tramo_1 = df_eval[(df_eval["MONTO_NUM"] >= 10000) & (df_eval["MONTO_NUM"] < 50000)].sort_values(by="MONTO_NUM", ascending=False)
+    tramo_2 = df_eval[(df_eval["MONTO_NUM"] >= 50000) & (df_eval["MONTO_NUM"] <= 100000)].sort_values(by="MONTO_NUM", ascending=False)
+    tramo_3 = df_eval[df_eval["MONTO_NUM"] > 100000].sort_values(by="MONTO_NUM", ascending=False)
 
     td1, td2, td3 = st.columns(3)
     td1.metric("Entre $10.000 y $50.000", f"{len(tramo_1)} camiones", formato_pesos(tramo_1["MONTO_NUM"].sum()), delta_color="off")
     td2.metric("Entre $50.000 y $100.000", f"{len(tramo_2)} camiones", formato_pesos(tramo_2["MONTO_NUM"].sum()), delta_color="off")
     td3.metric("Mas de $100.000", f"{len(tramo_3)} camiones", formato_pesos(tramo_3["MONTO_NUM"].sum()), delta_color="off")
-
-    cols_d = [c for c in ["PATENTE", "NOMBRE", "TELEFONO", "FECHA HORA ENTRADA", "ESTADO", "TOTAL COBRADO"] if c in df_cam.columns]
 
     st.markdown("**Mas de $100.000**")
     if not tramo_3.empty:
@@ -489,7 +526,7 @@ with t_deudas:
     else:
         st.caption("Sin registros en este tramo.")
 
-# 6. BUSCADOR UNIVERSAL
+# 6. BUSCADOR UNIVERSAL (MUESTRA TODOS LOS ESTADOS Y DETALLE COMPLETO)
 with t_univ:
     st.subheader("Buscador universal en todo el historial")
     q_univ = st.text_input("Buscar patente, nombre o telefono en todo Google Sheets:", key="busq_univ").strip().upper()
@@ -500,17 +537,57 @@ with t_univ:
             df_cam["NOMBRE"].str.upper().str.contains(q_univ, na=False) |
             df_cam["TELEFONO"].astype(str).str.contains(q_univ, na=False)
         )
-        res_u = df_cam[mask_u].sort_values(by="FECHA HORA ENTRADA_DT", ascending=False)
+        res_u = df_cam[mask_u].copy()
 
         if not res_u.empty:
-            sigue_adentro = (res_u["ESTADO_NORM"] == "ADENTRO").any() or res_u["FECHA HORA SALIDA_DT"].isna().any()
-            estado_actual = "En el garage" if sigue_adentro else "Fuera del garage"
+            # Priorizar ADENTRO y VOLVERA arriba, luego mas recientes por fila
+            prioridad = {"ADENTRO": 0, "VOLVERA": 1, "VOLVERAN": 1, "PAGADO": 2}
+            res_u["ORDEN_EST"] = res_u["ESTADO_NORM"].map(lambda x: prioridad.get(x, 3))
+            res_u = res_u.sort_values(by=["ORDEN_EST", "FILA_SHEET"], ascending=[True, False])
 
-            u1, u2, u3 = st.columns(3)
-            u1.metric("Veces que ha venido", len(res_u))
-            u2.metric("Estado actual", estado_actual)
-            u3.metric("Total historico pagado", formato_pesos(res_u[res_u["ESTADO_NORM"] == "PAGADO"]["MONTO_NUM"].sum()))
+            df_u_adentro = res_u[res_u["ESTADO_NORM"] == "ADENTRO"]
+            df_u_volvera = res_u[res_u["ESTADO_NORM"].str.contains("VOLVERA", na=False)]
+            df_u_pagado = res_u[res_u["ESTADO_NORM"] == "PAGADO"]
 
-            st.dataframe(res_u[cols_vista], use_container_width=True, hide_index=True)
+            estado_actual = "ADENTRO" if not df_u_adentro.empty else "FUERA"
+
+            u1, u2, u3, u4, u5 = st.columns(5)
+            u1.metric("Estado actual", estado_actual)
+            u2.metric("Total visitas", len(res_u))
+            u3.metric("Adentro", len(df_u_adentro))
+            u4.metric("Volvera", len(df_u_volvera), formato_pesos(df_u_volvera["MONTO_NUM"].sum()), delta_color="off")
+            u5.metric("Pagado", len(df_u_pagado), formato_pesos(df_u_pagado["MONTO_NUM"].sum()), delta_color="off")
+
+            if not df_u_adentro.empty:
+                st.warning("Registro activo actualmente ADENTRO del garage:")
+                st.dataframe(df_u_adentro[cols_completas_cam], use_container_width=True, hide_index=True)
+
+            sub_u1, sub_u2, sub_u3, sub_u4 = st.tabs([
+                f"Todos ({len(res_u)})",
+                f"Adentro ({len(df_u_adentro)})",
+                f"Volvera ({len(df_u_volvera)})",
+                f"Pagado ({len(df_u_pagado)})"
+            ])
+
+            with sub_u1:
+                st.dataframe(res_u[cols_completas_cam], use_container_width=True, hide_index=True)
+
+            with sub_u2:
+                if not df_u_adentro.empty:
+                    st.dataframe(df_u_adentro[cols_completas_cam], use_container_width=True, hide_index=True)
+                else:
+                    st.caption("Sin registros en estado ADENTRO.")
+
+            with sub_u3:
+                if not df_u_volvera.empty:
+                    st.dataframe(df_u_volvera[cols_completas_cam], use_container_width=True, hide_index=True)
+                else:
+                    st.caption("Sin registros en estado VOLVERA.")
+
+            with sub_u4:
+                if not df_u_pagado.empty:
+                    st.dataframe(df_u_pagado[cols_completas_cam], use_container_width=True, hide_index=True)
+                else:
+                    st.caption("Sin registros en estado PAGADO.")
         else:
             st.info("No se encontraron registros historicos para esa busqueda.")
