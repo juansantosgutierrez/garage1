@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import altair as alt
 import gspread
+from gspread.utils import rowcol_to_a1
 from google.oauth2.service_account import Credentials
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -28,6 +29,12 @@ st.markdown("""
 SHEET_ID = "1yZLTEH1mPvEnrmLVYZfu7nvp9jW_mMK26MPIolHDx9U"
 ZONA_CHILE = ZoneInfo("America/Santiago")
 
+MESES_ES = {
+    1: "Enero", 2: "Febrero", 3: "Marzo", 4: "Abril",
+    5: "Mayo", 6: "Junio", 7: "Julio", 8: "Agosto",
+    9: "Septiembre", 10: "Octubre", 11: "Noviembre", 12: "Diciembre"
+}
+
 def ahora_chile():
     return datetime.now(ZONA_CHILE)
 
@@ -42,7 +49,6 @@ def limpiar_monto(valor):
     if pd.isna(valor) or str(valor).strip() == "":
         return 0
     texto = str(valor).strip()
-    # Quitar decimales exactos .00 o ,00 al final si existen
     texto = re.sub(r'[.,]00$', '', texto)
     solo_num = re.sub(r'[^\d-]', '', texto)
     try:
@@ -71,6 +77,20 @@ def obtener_o_crear_hoja(sh, nombre, encabezados):
         ws = sh.add_worksheet(title=nombre, rows="1000", cols=str(len(encabezados)))
         ws.append_row(encabezados)
         return ws
+
+def marcar_filas_como_pagado(filas):
+    if not filas:
+        return
+    sh = conectar_sheets()
+    ws = sh.get_worksheet(0)
+    headers = [h.strip() for h in ws.row_values(1)]
+    if "ESTADO" in headers:
+        col_est_idx = headers.index("ESTADO") + 1
+        actualizaciones = [
+            {"range": rowcol_to_a1(int(f), col_est_idx), "values": [["PAGADO"]]}
+            for f in filas
+        ]
+        ws.batch_update(actualizaciones)
 
 @st.cache_data(ttl=15)
 def cargar_datos():
@@ -194,12 +214,12 @@ cols_completas_cam = [c for c in df_cam.columns if c not in ["FECHA HORA ENTRADA
 # ==============================================================================
 # PESTAÑAS PRINCIPALES
 # ==============================================================================
-t_resumen, t_mov, t_gastos, t_editar, t_deudas, t_univ = st.tabs([
+t_resumen, t_mov, t_gastos, t_editar, t_pendientes, t_univ = st.tabs([
     "Resumen Principal",
     "Movimientos del Dia",
     "Gastos",
     "Editar / Eliminar",
-    "Tramos de Deuda",
+    "Pendientes por Mes",
     "Buscador Universal"
 ])
 
@@ -207,7 +227,6 @@ t_resumen, t_mov, t_gastos, t_editar, t_deudas, t_univ = st.tabs([
 with t_resumen:
     st.subheader(f"Resumen Ejecutivo - {fecha_sel.strftime('%d/%m/%Y')}")
 
-    # Fila 1: Indicadores financieros principales
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Ingreso total del dia (Pagado)", formato_pesos(ingreso_total_dia))
     k2.metric("Gastos del dia", formato_pesos(gasto_total_dia))
@@ -216,7 +235,6 @@ with t_resumen:
 
     st.write("")
 
-    # Fila 2: Flujo operativo y Cierre de Caja
     col_flujo, col_cierre = st.columns([1.4, 1.6])
 
     with col_flujo:
@@ -247,7 +265,6 @@ with t_resumen:
 
     st.divider()
 
-    # Grafico de salidas por hora del dia (fijo, sin zoom)
     st.subheader("Salidas de camiones por hora del dia")
     if not salieron_dia.empty:
         salidas_hora = salieron_dia["FECHA HORA SALIDA_DT"].dt.hour.value_counts().reindex(range(24), fill_value=0).reset_index()
@@ -461,70 +478,126 @@ with t_editar:
     else:
         st.info("No se encontraron registros para esa busqueda.")
 
-# 5. TRAMOS DE DEUDA (UNIVERSAL - TODO EL GOOGLE SHEETS)
-with t_deudas:
-    st.subheader("Cuentas por tramo (Historial completo)")
+# 5. PENDIENTES POR MES (CON MARCADO DIRECTO A PAGADO SIN CAMBIAR TOTAL COBRADO)
+with t_pendientes:
+    st.subheader("Control de pendientes por mes (Adentro y Volvera)")
+    st.caption("Marca la casilla de uno o varios camiones y presiona Confirmar PAGADO para cerrarlos en Google Sheets y quitarlos de AppSheet sin modificar el monto cobrado.")
 
-    col_f1, col_f2 = st.columns([2, 1.5])
-    estados_disponibles = sorted([e for e in df_cam["ESTADO_NORM"].unique() if e != ""])
-    default_estados = [e for e in estados_disponibles if "VOLVERA" in e or e == "ADENTRO"]
-    if not default_estados:
-        default_estados = estados_disponibles
+    mask_pend = (df_cam["ESTADO_NORM"] == "ADENTRO") | (df_cam["ESTADO_NORM"].str.contains("VOLVERA", na=False))
+    df_pend = df_cam[mask_pend].copy()
 
-    estados_sel = col_f1.multiselect(
-        "Estados incluidos en el calculo:",
-        options=estados_disponibles,
-        default=default_estados
-    )
-    modo_agrupacion = col_f2.radio(
-        "Ver por:",
-        ["Agrupado por Patente (Acumulado)", "Registro individual"],
-        horizontal=True
-    )
+    if not df_pend.empty:
+        hoy_dt = pd.Timestamp(ahora_chile().date())
+        df_pend["DIAS"] = (hoy_dt - df_pend["FECHA HORA ENTRADA_DT"].dt.normalize()).dt.days
+        df_pend["DIAS_TXT"] = df_pend["DIAS"].apply(lambda d: f"{int(d)} dias" if pd.notna(d) and d >= 0 else "-")
 
-    df_d = df_cam[df_cam["ESTADO_NORM"].isin(estados_sel)].copy()
+        cant_ad = (df_pend["ESTADO_NORM"] == "ADENTRO").sum()
+        cant_vo = df_pend["ESTADO_NORM"].str.contains("VOLVERA", na=False).sum()
 
-    if modo_agrupacion == "Agrupado por Patente (Acumulado)" and not df_d.empty:
-        df_eval = df_d.groupby("PATENTE", as_index=False).agg(
-            NOMBRE=("NOMBRE", "last"),
-            TELEFONO=("TELEFONO", "last") if "TELEFONO" in df_d.columns else ("NOMBRE", "last"),
-            REGISTROS=("FILA_SHEET", "count"),
-            ESTADOS=("ESTADO", lambda x: ", ".join(sorted(set(x)))),
-            ULTIMA_ENTRADA=("FECHA HORA ENTRADA", "last"),
-            MONTO_NUM=("MONTO_NUM", "sum")
+        pm1, pm2, pm3 = st.columns(3)
+        pm1.metric("Total sin cerrar", len(df_pend))
+        pm2.metric("En estado ADENTRO", int(cant_ad))
+        pm3.metric("En estado VOLVERA", int(cant_vo))
+
+        col_fp1, col_fp2 = st.columns([2, 1])
+        filtro_est_p = col_fp1.radio(
+            "Filtrar vista:",
+            ["Todos (Adentro y Volvera)", "Solo ADENTRO", "Solo VOLVERA"],
+            horizontal=True
         )
-        df_eval["TOTAL DEUDA"] = df_eval["MONTO_NUM"].apply(formato_pesos)
-        cols_d = ["PATENTE", "NOMBRE", "TELEFONO", "REGISTROS", "ESTADOS", "ULTIMA_ENTRADA", "TOTAL DEUDA"]
+        expandir_todos = col_fp2.checkbox("Expandir todos los meses", value=False)
+
+        if filtro_est_p == "Solo ADENTRO":
+            df_pend = df_pend[df_pend["ESTADO_NORM"] == "ADENTRO"]
+        elif filtro_est_p == "Solo VOLVERA":
+            df_pend = df_pend[df_pend["ESTADO_NORM"].str.contains("VOLVERA", na=False)]
+
+        if not df_pend.empty:
+            df_con_fecha = df_pend[df_pend["FECHA HORA ENTRADA_DT"].notna()].copy()
+            df_sin_fecha = df_pend[df_pend["FECHA HORA ENTRADA_DT"].isna()].copy()
+
+            mes_actual_clave = (ahora_chile().year, ahora_chile().month)
+
+            if not df_con_fecha.empty:
+                df_con_fecha["ANIO"] = df_con_fecha["FECHA HORA ENTRADA_DT"].dt.year
+                df_con_fecha["MES"] = df_con_fecha["FECHA HORA ENTRADA_DT"].dt.month
+                df_con_fecha = df_con_fecha.sort_values(by="FECHA HORA ENTRADA_DT", ascending=True)
+
+                meses_ordenados = sorted(df_con_fecha[["ANIO", "MES"]].drop_duplicates().itertuples(index=False, name=None))
+
+                st.divider()
+                for anio, mes in meses_ordenados:
+                    df_mes = df_con_fecha[(df_con_fecha["ANIO"] == anio) & (df_con_fecha["MES"] == mes)].copy()
+                    n_ad = (df_mes["ESTADO_NORM"] == "ADENTRO").sum()
+                    n_vo = df_mes["ESTADO_NORM"].str.contains("VOLVERA", na=False).sum()
+                    nombre_mes = f"{MESES_ES.get(mes, mes)} {anio}"
+                    etiqueta_mes = f"{nombre_mes}  |  {len(df_mes)} pendientes  ({n_ad} Adentro, {n_vo} Volvera)"
+
+                    abrir = expandir_todos or ((anio, mes) < mes_actual_clave)
+
+                    with st.expander(etiqueta_mes, expanded=abrir):
+                        df_mes_ver = df_mes.rename(columns={"FILA_SHEET": "FILA", "DIAS_TXT": "ANTIGUEDAD"})
+                        cols_p = [c for c in ["FILA", "PATENTE", "NOMBRE", "TELEFONO", "FECHA HORA ENTRADA", "ANTIGUEDAD", "ESTADO"] if c in df_mes_ver.columns]
+                        df_mes_edit = df_mes_ver[cols_p].copy()
+                        df_mes_edit.insert(0, "MARCAR", False)
+
+                        editado = st.data_editor(
+                            df_mes_edit,
+                            hide_index=True,
+                            use_container_width=True,
+                            disabled=cols_p,
+                            column_config={
+                                "MARCAR": st.column_config.CheckboxColumn("Pagado", default=False)
+                            },
+                            key=f"ed_pend_{anio}_{mes}"
+                        )
+
+                        seleccionados = editado[editado["MARCAR"] == True]
+                        cant_sel = len(seleccionados)
+                        if st.button(
+                            f"Confirmar PAGADO ({cant_sel})" if cant_sel > 0 else "Confirmar PAGADO",
+                            key=f"btn_pend_{anio}_{mes}",
+                            type="primary",
+                            disabled=(cant_sel == 0)
+                        ):
+                            filas_a_cerrar = seleccionados["FILA"].tolist()
+                            marcar_filas_como_pagado(filas_a_cerrar)
+                            st.cache_data.clear()
+                            st.rerun()
+
+            if not df_sin_fecha.empty:
+                with st.expander(f"Sin fecha de entrada valida  |  {len(df_sin_fecha)} pendientes", expanded=True):
+                    df_sf_ver = df_sin_fecha.rename(columns={"FILA_SHEET": "FILA"})
+                    cols_sf = [c for c in ["FILA", "PATENTE", "NOMBRE", "TELEFONO", "FECHA HORA ENTRADA", "ESTADO"] if c in df_sf_ver.columns]
+                    df_sf_edit = df_sf_ver[cols_sf].copy()
+                    df_sf_edit.insert(0, "MARCAR", False)
+
+                    editado_sf = st.data_editor(
+                        df_sf_edit,
+                        hide_index=True,
+                        use_container_width=True,
+                        disabled=cols_sf,
+                        column_config={
+                            "MARCAR": st.column_config.CheckboxColumn("Pagado", default=False)
+                        },
+                        key="ed_pend_sin_fecha"
+                    )
+
+                    sel_sf = editado_sf[editado_sf["MARCAR"] == True]
+                    cant_sf = len(sel_sf)
+                    if st.button(
+                        f"Confirmar PAGADO ({cant_sf})" if cant_sf > 0 else "Confirmar PAGADO",
+                        key="btn_pend_sin_fecha",
+                        type="primary",
+                        disabled=(cant_sf == 0)
+                    ):
+                        marcar_filas_como_pagado(sel_sf["FILA"].tolist())
+                        st.cache_data.clear()
+                        st.rerun()
+        else:
+            st.info("No hay registros pendientes para el estado seleccionado.")
     else:
-        df_eval = df_d.copy()
-        cols_d = [c for c in ["PATENTE", "NOMBRE", "TELEFONO", "FECHA HORA ENTRADA", "FECHA HORA SALIDA", "ESTADO", "TOTAL COBRADO"] if c in df_eval.columns]
-
-    tramo_1 = df_eval[(df_eval["MONTO_NUM"] >= 10000) & (df_eval["MONTO_NUM"] < 50000)].sort_values(by="MONTO_NUM", ascending=False)
-    tramo_2 = df_eval[(df_eval["MONTO_NUM"] >= 50000) & (df_eval["MONTO_NUM"] <= 100000)].sort_values(by="MONTO_NUM", ascending=False)
-    tramo_3 = df_eval[df_eval["MONTO_NUM"] > 100000].sort_values(by="MONTO_NUM", ascending=False)
-
-    td1, td2, td3 = st.columns(3)
-    td1.metric("Entre $10.000 y $50.000", f"{len(tramo_1)} camiones", formato_pesos(tramo_1["MONTO_NUM"].sum()), delta_color="off")
-    td2.metric("Entre $50.000 y $100.000", f"{len(tramo_2)} camiones", formato_pesos(tramo_2["MONTO_NUM"].sum()), delta_color="off")
-    td3.metric("Mas de $100.000", f"{len(tramo_3)} camiones", formato_pesos(tramo_3["MONTO_NUM"].sum()), delta_color="off")
-
-    st.markdown("**Mas de $100.000**")
-    if not tramo_3.empty:
-        st.dataframe(tramo_3[cols_d], use_container_width=True, hide_index=True)
-    else:
-        st.caption("Sin registros en este tramo.")
-
-    st.markdown("**Entre $50.000 y $100.000**")
-    if not tramo_2.empty:
-        st.dataframe(tramo_2[cols_d], use_container_width=True, hide_index=True)
-    else:
-        st.caption("Sin registros en este tramo.")
-
-    st.markdown("**Entre $10.000 y $50.000**")
-    if not tramo_1.empty:
-        st.dataframe(tramo_1[cols_d], use_container_width=True, hide_index=True)
-    else:
-        st.caption("Sin registros en este tramo.")
+        st.success("No hay camiones pendientes en estado ADENTRO ni VOLVERA.")
 
 # 6. BUSCADOR UNIVERSAL (MUESTRA TODOS LOS ESTADOS Y DETALLE COMPLETO)
 with t_univ:
@@ -540,7 +613,6 @@ with t_univ:
         res_u = df_cam[mask_u].copy()
 
         if not res_u.empty:
-            # Priorizar ADENTRO y VOLVERA arriba, luego mas recientes por fila
             prioridad = {"ADENTRO": 0, "VOLVERA": 1, "VOLVERAN": 1, "PAGADO": 2}
             res_u["ORDEN_EST"] = res_u["ESTADO_NORM"].map(lambda x: prioridad.get(x, 3))
             res_u = res_u.sort_values(by=["ORDEN_EST", "FILA_SHEET"], ascending=[True, False])
