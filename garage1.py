@@ -12,7 +12,7 @@ st.set_page_config(page_title="Panel de Control - Garage", layout="wide")
 
 st.markdown("""
     <style>
-    .block-container { padding-top: 1.2rem; padding-bottom: 2rem; }
+    .block-container { padding-top: 2.8rem; padding-bottom: 2rem; }
     h1, h2, h3 { font-weight: 600; letter-spacing: -0.02em; color: #1E293B; }
     div[data-testid="stMetric"] {
         background-color: #F8FAFC;
@@ -126,10 +126,10 @@ def cargar_datos():
 
     return df_cam, df_gas, df_cie
 
-# --- BARRA SUPERIOR ---
-col_tit, col_fecha, col_btn = st.columns([3, 1.5, 1])
-col_tit.title("Control de Operaciones - Garage")
-fecha_sel = col_fecha.date_input("Fecha de consulta", ahora_chile().date(), label_visibility="collapsed")
+# --- ENCABEZADO Y CONTROLES ---
+st.title("Control de Operaciones - Garage")
+col_fecha, col_btn, col_esp = st.columns([1.5, 1.2, 3], vertical_alignment="bottom")
+fecha_sel = col_fecha.date_input("Fecha de consulta", ahora_chile().date())
 if col_btn.button("Actualizar datos", type="primary", use_container_width=True):
     st.cache_data.clear()
     st.rerun()
@@ -187,7 +187,7 @@ if caja_cerrada:
 cols_vista = [c for c in ["ID", "PATENTE", "NOMBRE", "TELEFONO", "FECHA HORA ENTRADA", "FECHA HORA SALIDA", "ESTADO", "TOTAL COBRADO"] if c in df_cam.columns]
 
 # ==============================================================================
-# PANTALLA PRINCIPAL (ESTILO POWER BI)
+# PESTAÑAS PRINCIPALES
 # ==============================================================================
 t_resumen, t_mov, t_gastos, t_editar, t_deudas, t_univ = st.tabs([
     "Resumen Principal",
@@ -198,27 +198,29 @@ t_resumen, t_mov, t_gastos, t_editar, t_deudas, t_univ = st.tabs([
     "Buscador Universal"
 ])
 
+# 1. RESUMEN PRINCIPAL (ESTILO POWER BI)
 with t_resumen:
     st.subheader(f"Resumen Ejecutivo - {fecha_sel.strftime('%d/%m/%Y')}")
 
-    # Fila 1: Indicadores financieros principales (sin mezclar VOLVERAN)
+    # Fila 1: Indicadores financieros principales
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Ingreso total del dia (Pagado)", formato_pesos(ingreso_total_dia))
     k2.metric("Gastos del dia", formato_pesos(gasto_total_dia))
     k3.metric("Total neto (sin Volveran)", formato_pesos(neto_dia))
-    k4.metric("Volveran (Aparte)", f"{cant_volveran} camiones", f"Ref: {formato_pesos(monto_volveran)}", delta_color="off")
+    k4.metric("Volveran (Aparte)", formato_pesos(monto_volveran))
 
     st.write("")
 
     # Fila 2: Flujo operativo y Cierre de Caja
-    col_flujo, col_cierre = st.columns([1.2, 1.8])
+    col_flujo, col_cierre = st.columns([1.4, 1.6])
 
     with col_flujo:
         st.markdown("**Flujo de camiones del dia**")
-        f1, f2, f3 = st.columns(3)
+        f1, f2, f3, f4 = st.columns(4)
         f1.metric("Entraron", len(entraron_dia))
         f2.metric("Salieron", len(salieron_dia))
         f3.metric("Se quedaron", len(quedaron_dia))
+        f4.metric("Volveran", cant_volveran)
 
     with col_cierre:
         st.markdown("**Control de cierre de caja (Hora Santiago)**")
@@ -275,30 +277,20 @@ with t_resumen:
     else:
         st.info("Aun no se registran salidas de camiones en esta fecha para mostrar el grafico por hora.")
 
-# ==============================================================================
-# 2. MOVIMIENTOS DEL DIA (PAGADOS PRINCIPAL + VOLVERAN AL LADO)
-# ==============================================================================
+# 2. MOVIMIENTOS DEL DIA
 with t_mov:
-    busq_dia = st.text_input("Buscar en esta fecha (Patente o Nombre):", key="busq_dia").strip().upper()
-
-    def filtrar_texto(dataframe, texto):
-        if not texto or dataframe.empty:
-            return dataframe
-        mask = dataframe["PATENTE"].str.contains(texto, na=False) | dataframe["NOMBRE"].str.upper().str.contains(texto, na=False)
-        return dataframe[mask]
-
     col_pag, col_vol = st.columns([1.4, 1])
 
     with col_pag:
-        df_p_ver = filtrar_texto(pagados_dia, busq_dia).sort_values(by="FECHA_MOV_DT", ascending=False)
+        df_p_ver = pagados_dia.sort_values(by="FECHA_MOV_DT", ascending=False)
         st.subheader(f"Pagados del dia ({len(df_p_ver)})")
         if not df_p_ver.empty:
             st.dataframe(df_p_ver[cols_vista], use_container_width=True, hide_index=True)
         else:
-            st.caption("Sin pagos registrados para este filtro.")
+            st.caption("Sin pagos registrados en esta fecha.")
 
     with col_vol:
-        df_v_ver = filtrar_texto(volveran_dia, busq_dia).sort_values(by="FECHA_MOV_DT", ascending=False)
+        df_v_ver = volveran_dia.sort_values(by="FECHA_MOV_DT", ascending=False)
         st.subheader(f"Volveran ({len(df_v_ver)})")
         if not df_v_ver.empty:
             cols_vol = [c for c in ["PATENTE", "NOMBRE", "TELEFONO", "FECHA HORA SALIDA", "TOTAL COBRADO"] if c in df_v_ver.columns]
@@ -307,48 +299,53 @@ with t_mov:
             st.caption("Sin camiones marcados como Volveran en esta fecha.")
 
     st.divider()
-    sub_ent, sub_que = st.tabs([
-        f"Entraron hoy ({len(entraron_dia)})",
-        f"Adentro / Se quedaron hoy ({len(quedaron_dia)})"
+    sub_ent, sub_sal, sub_que = st.tabs([
+        f"Entraron ({len(entraron_dia)})",
+        f"Salieron ({len(salieron_dia)})",
+        f"Se quedaron ({len(quedaron_dia)})"
     ])
+
     with sub_ent:
-        df_e_ver = filtrar_texto(entraron_dia, busq_dia)
-        st.dataframe(df_e_ver[cols_vista], use_container_width=True, hide_index=True) if not df_e_ver.empty else st.caption("Sin entradas registradas.")
+        if not entraron_dia.empty:
+            st.dataframe(entraron_dia[cols_vista], use_container_width=True, hide_index=True)
+        else:
+            st.caption("Sin entradas registradas en esta fecha.")
+
+    with sub_sal:
+        if not salieron_dia.empty:
+            st.dataframe(salieron_dia[cols_vista], use_container_width=True, hide_index=True)
+        else:
+            st.caption("Sin salidas registradas en esta fecha.")
+
     with sub_que:
-        df_q_ver = filtrar_texto(quedaron_dia, busq_dia)
-        st.dataframe(df_q_ver[cols_vista], use_container_width=True, hide_index=True) if not df_q_ver.empty else st.caption("Todos los camiones que entraron hoy ya registran salida.")
+        if not quedaron_dia.empty:
+            st.dataframe(quedaron_dia[cols_vista], use_container_width=True, hide_index=True)
+        else:
+            st.caption("Todos los camiones que entraron hoy ya registran salida.")
 
-# ==============================================================================
-# 3. GASTOS (VER TODOS + EDITAR / ELIMINAR)
-# ==============================================================================
+# 3. GASTOS (SOLO DEL DIA + EDITAR / ELIMINAR)
 with t_gastos:
-    st.subheader("Registro historico de gastos")
-    vista_g = st.radio("Mostrar:", ["Todos los gastos", f"Solo del {fecha_sel.strftime('%d/%m/%Y')}"], horizontal=True)
+    st.subheader(f"Gastos del dia - {fecha_sel.strftime('%d/%m/%Y')}")
+    cols_g_ver = [c for c in gastos_dia.columns if c not in ["MONTO_NUM", "FECHA_DT", "FILA_SHEET"]]
 
-    df_g_mostrar = df_gas.copy() if vista_g == "Todos los gastos" else gastos_dia.copy()
-    cols_g_ver = [c for c in df_g_mostrar.columns if c not in ["MONTO_NUM", "FECHA_DT", "FILA_SHEET"]]
+    if not gastos_dia.empty:
+        st.dataframe(gastos_dia.iloc[::-1][cols_g_ver], use_container_width=True, hide_index=True)
 
-    if not df_g_mostrar.empty:
-        st.dataframe(df_g_mostrar.iloc[::-1][cols_g_ver], use_container_width=True, hide_index=True)
-    else:
-        st.info("No hay gastos registrados.")
+        st.divider()
+        st.subheader("Editar o eliminar un gasto del dia")
 
-    st.divider()
-    st.subheader("Editar o eliminar un gasto")
-
-    if not df_gas.empty:
         col_desc_g = next((c for c in df_gas.columns if "DESC" in c.upper() or "DETALLE" in c.upper()), "DESCRIPCION")
         col_fecha_g = next((c for c in df_gas.columns if "FECHA" in c.upper()), "FECHA")
         col_monto_g = next((c for c in df_gas.columns if "MONTO" in c.upper() or "PRECIO" in c.upper() or "TOTAL" in c.upper()), "MONTO")
 
-        df_g_rev = df_gas.iloc[::-1]
+        df_g_rev = gastos_dia.iloc[::-1]
         opciones_g = {
-            f"Fila {r['FILA_SHEET']} | {r.get(col_fecha_g, '')} | {r.get(col_desc_g, '')} | {formato_pesos(r['MONTO_NUM'])}": r["FILA_SHEET"]
+            f"Fila {r['FILA_SHEET']} | {r.get(col_desc_g, '')} | {formato_pesos(r['MONTO_NUM'])}": r["FILA_SHEET"]
             for _, r in df_g_rev.iterrows()
         }
         sel_g = st.selectbox("Selecciona el gasto a modificar:", list(opciones_g.keys()))
         fila_g = opciones_g[sel_g]
-        reg_g = df_gas[df_gas["FILA_SHEET"] == fila_g].iloc[0]
+        reg_g = gastos_dia[gastos_dia["FILA_SHEET"] == fila_g].iloc[0]
 
         with st.form("form_editar_gasto"):
             eg1, eg2, eg3 = st.columns([1.2, 2.5, 1.2])
@@ -376,10 +373,10 @@ with t_gastos:
             st.cache_data.clear()
             st.success("Gasto eliminado.")
             st.rerun()
+    else:
+        st.info("No hay gastos registrados para esta fecha.")
 
-# ==============================================================================
 # 4. EDITAR / ELIMINAR UNIVERSAL (TODO EL GOOGLE SHEETS)
-# ==============================================================================
 with t_editar:
     st.subheader("Edicion y eliminacion universal de registros")
     filtro_ed = st.text_input("Buscar en todo el historial (Patente, Nombre o ID):", key="filtro_ed_univ").strip().upper()
@@ -454,40 +451,45 @@ with t_editar:
     else:
         st.info("No se encontraron registros para esa busqueda.")
 
-# ==============================================================================
-# 5. TRAMOS DE DEUDA
-# ==============================================================================
+# 5. TRAMOS DE DEUDA (UNIVERSAL - TODO EL GOOGLE SHEETS)
 with t_deudas:
-    st.subheader("Cuentas pendientes por tramo")
+    st.subheader("Cuentas pendientes por tramo (Historial completo)")
     solo_no_pagados = st.checkbox("Mostrar solo estados distintos a PAGADO (ADENTRO / VOLVERAN)", value=True)
 
     df_d = df_cam.copy()
     if solo_no_pagados:
         df_d = df_d[df_d["ESTADO_NORM"] != "PAGADO"]
 
-    tramo_1 = df_d[(df_d["MONTO_NUM"] >= 10000) & (df_d["MONTO_NUM"] <= 50000)]
-    tramo_2 = df_d[(df_d["MONTO_NUM"] > 50000) & (df_d["MONTO_NUM"] <= 100000)]
+    tramo_1 = df_d[(df_d["MONTO_NUM"] >= 10000) & (df_d["MONTO_NUM"] < 50000)]
+    tramo_2 = df_d[(df_d["MONTO_NUM"] >= 50000) & (df_d["MONTO_NUM"] <= 100000)]
     tramo_3 = df_d[df_d["MONTO_NUM"] > 100000]
 
     td1, td2, td3 = st.columns(3)
     td1.metric("Entre $10.000 y $50.000", f"{len(tramo_1)} camiones", formato_pesos(tramo_1["MONTO_NUM"].sum()), delta_color="off")
-    td2.metric("Entre $50.001 y $100.000", f"{len(tramo_2)} camiones", formato_pesos(tramo_2["MONTO_NUM"].sum()), delta_color="off")
+    td2.metric("Entre $50.000 y $100.000", f"{len(tramo_2)} camiones", formato_pesos(tramo_2["MONTO_NUM"].sum()), delta_color="off")
     td3.metric("Mas de $100.000", f"{len(tramo_3)} camiones", formato_pesos(tramo_3["MONTO_NUM"].sum()), delta_color="off")
 
     cols_d = [c for c in ["PATENTE", "NOMBRE", "TELEFONO", "FECHA HORA ENTRADA", "ESTADO", "TOTAL COBRADO"] if c in df_cam.columns]
 
     st.markdown("**Mas de $100.000**")
-    st.dataframe(tramo_3[cols_d], use_container_width=True, hide_index=True) if not tramo_3.empty else st.caption("Sin registros en este tramo.")
+    if not tramo_3.empty:
+        st.dataframe(tramo_3[cols_d], use_container_width=True, hide_index=True)
+    else:
+        st.caption("Sin registros en este tramo.")
 
-    st.markdown("**Entre $50.001 y $100.000**")
-    st.dataframe(tramo_2[cols_d], use_container_width=True, hide_index=True) if not tramo_2.empty else st.caption("Sin registros en este tramo.")
+    st.markdown("**Entre $50.000 y $100.000**")
+    if not tramo_2.empty:
+        st.dataframe(tramo_2[cols_d], use_container_width=True, hide_index=True)
+    else:
+        st.caption("Sin registros en este tramo.")
 
     st.markdown("**Entre $10.000 y $50.000**")
-    st.dataframe(tramo_1[cols_d], use_container_width=True, hide_index=True) if not tramo_1.empty else st.caption("Sin registros en este tramo.")
+    if not tramo_1.empty:
+        st.dataframe(tramo_1[cols_d], use_container_width=True, hide_index=True)
+    else:
+        st.caption("Sin registros en este tramo.")
 
-# ==============================================================================
 # 6. BUSCADOR UNIVERSAL
-# ==============================================================================
 with t_univ:
     st.subheader("Buscador universal en todo el historial")
     q_univ = st.text_input("Buscar patente, nombre o telefono en todo Google Sheets:", key="busq_univ").strip().upper()
